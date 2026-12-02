@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from src.download import clean_manga_folder_name, match_volumes
+from src.download import clean_manga_folder_name, match_volumes, prefer_clean_volume_links
 from src.hosts import parse_cooldown_text, sanitize_filename
 from src.sources import MangaZipSource, filter_host_links
 from src.state import DownloadState
@@ -103,6 +103,70 @@ class TestMangaZipSource(unittest.TestCase):
                 "チラチラ raw 第01-08巻 [Chirachira vol 01-08] zip rar",
             ),
             "チラチラ",
+        )
+
+    def test_prefer_clean_volume_links(self) -> None:
+        links = [
+            "https://dailyuploads.net/111/Chirachira_v01_fix.rar",
+            "https://dailyuploads.net/222/Chirachira_v01.rar",
+            "https://dailyuploads.net/333/Chirachira_v02(1).rar",
+            "https://dailyuploads.net/444/Chirachira_v02_[repack].rar",
+            "https://dailyuploads.net/555/Chirachira_v03.rar.html",
+            "https://dailyuploads.net/666/Chirachira_v03.rar",
+        ]
+        self.assertEqual(
+            prefer_clean_volume_links(links),
+            [
+                "https://dailyuploads.net/222/Chirachira_v01.rar",
+                "https://dailyuploads.net/333/Chirachira_v02(1).rar",
+                "https://dailyuploads.net/666/Chirachira_v03.rar",
+            ],
+        )
+
+    def test_prefer_clean_volume_links_numeric_and_oneshot(self) -> None:
+        links = [
+            "https://dailyuploads.net/111/Area_88_01_fix.rar",
+            "https://dailyuploads.net/222/Area_88_02.rar",
+            "https://dailyuploads.net/333/OneShot(1).rar",
+            "https://dailyuploads.net/444/OneShot.rar",
+            "https://dailyuploads.net/555/Manga_v01.rar",
+            "https://dailyuploads.net/666/Manga_v01-02.rar",
+        ]
+        self.assertEqual(
+            prefer_clean_volume_links(links),
+            [
+                "https://dailyuploads.net/111/Area_88_01_fix.rar",
+                "https://dailyuploads.net/222/Area_88_02.rar",
+                "https://dailyuploads.net/444/OneShot.rar",
+                "https://dailyuploads.net/555/Manga_v01.rar",
+                "https://dailyuploads.net/666/Manga_v01-02.rar",
+            ],
+        )
+
+    def test_match_and_prefer_with_row_labels(self) -> None:
+        links = [
+            "https://dailyuploads.net/gl3udj6fejyw/Ore_v01.rar",
+            "https://dailyuploads.net/go9a1g79wetl",
+            "https://dailyuploads.net/cgivtqf8qvjh",
+            "https://dailyuploads.net/b1i5sjzpfk78/Ore_v05A.rar",
+            "https://dailyuploads.net/epkd0swn4uoy",
+        ]
+        labels = {
+            "https://dailyuploads.net/gl3udj6fejyw/Ore_v01.rar": "Ore v01.rar",
+            "https://dailyuploads.net/go9a1g79wetl": "Ore_v01.rar",
+            "https://dailyuploads.net/cgivtqf8qvjh": "Ore_v04.rar",
+            "https://dailyuploads.net/b1i5sjzpfk78/Ore_v05A.rar": "Ore_v05A.rar",
+            "https://dailyuploads.net/epkd0swn4uoy": "Ore_v06.rar",
+        }
+        matched = match_volumes(links, ["01", "04", "05", "06"], labels=labels)
+        self.assertEqual(
+            prefer_clean_volume_links(matched, labels=labels),
+            [
+                "https://dailyuploads.net/gl3udj6fejyw/Ore_v01.rar",
+                "https://dailyuploads.net/cgivtqf8qvjh",
+                "https://dailyuploads.net/b1i5sjzpfk78/Ore_v05A.rar",
+                "https://dailyuploads.net/epkd0swn4uoy",
+            ],
         )
 
 

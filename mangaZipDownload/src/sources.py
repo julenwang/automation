@@ -45,6 +45,11 @@ class BaseSource(ABC):
     async def extract_links(self, page, host: str) -> tuple[str, list[str]]:
         """Extract (manga_title, list_of_filehost_urls) from the detail page."""
 
+    async def extract_labeled_links(self, page, host: str) -> tuple[str, list[str], dict[str, str]]:
+        """Extract (manga_title, list_of_filehost_urls, url_to_label) from the detail page."""
+        title, links = await self.extract_links(page, host)
+        return title, links, {}
+
 
 class MangaZipSource(BaseSource):
     """Adapter for https://manga-zip.info/ (and its active ww*.manga-zip.app mirrors)."""
@@ -60,13 +65,35 @@ class MangaZipSource(BaseSource):
         return f"{self.base_url}/dl/{slug}/"
 
     async def extract_links(self, page, host: str = "dailyuploads") -> tuple[str, list[str]]:
+        title, links, _ = await self.extract_labeled_links(page, host)
+        return title, links
+
+    async def extract_labeled_links(
+        self, page, host: str = "dailyuploads"
+    ) -> tuple[str, list[str], dict[str, str]]:
         raw_title = (await page.title()).strip()
         title = raw_title.split("|")[0].strip() or "manga"
-        hrefs: list[str] = await page.eval_on_selector_all(
+        items: list[dict[str, str]] = await page.eval_on_selector_all(
             "a[href]",
-            "els => els.map(e => e.href)",
+            """els => els.map(e => {
+                const row = e.closest("tr, li, p") || e.parentElement?.parentElement;
+                const rowText = (row ? row.innerText : "").replace(/\\s+/g, " ").trim();
+                const match = rowText.match(/^(.+?\\.(?:rar|zip|7z))/i);
+                return {
+                    href: e.href || "",
+                    label: match ? match[1].trim() : rowText
+                };
+            })""",
         )
-        return title, filter_host_links(hrefs, host)
+        hrefs = [it["href"] for it in items]
+        links = filter_host_links(hrefs, host)
+        link_set = set(links)
+        labels: dict[str, str] = {}
+        for it in items:
+            href = it["href"]
+            if href in link_set and href not in labels and it["label"]:
+                labels[href] = it["label"]
+        return title, links, labels
 
 
 SOURCES: dict[str, BaseSource] = {
