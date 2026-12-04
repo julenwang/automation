@@ -3,8 +3,15 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from src.download import clean_manga_folder_name, match_volumes, prefer_clean_volume_links
+from src.download import (
+    build_parser,
+    clean_manga_folder_name,
+    match_volumes,
+    notify_completion,
+    prefer_clean_volume_links,
+)
 from src.hosts import parse_cooldown_text, sanitize_filename
 from src.sources import MangaZipSource, filter_host_links
 from src.state import DownloadState
@@ -138,10 +145,88 @@ class TestMangaZipSource(unittest.TestCase):
                 "https://dailyuploads.net/111/Area_88_01_fix.rar",
                 "https://dailyuploads.net/222/Area_88_02.rar",
                 "https://dailyuploads.net/444/OneShot.rar",
-                "https://dailyuploads.net/555/Manga_v01.rar",
                 "https://dailyuploads.net/666/Manga_v01-02.rar",
             ],
         )
+
+    def test_bundle_priority_and_reverse_search(self) -> None:
+        # 11-13b > 11-13 > 11 > 11b
+        all_four = [
+            "https://dailyuploads.net/1/Manga_v11b.rar",
+            "https://dailyuploads.net/2/Manga_v11.rar",
+            "https://dailyuploads.net/3/Manga_v12.rar",
+            "https://dailyuploads.net/4/Manga_v13.rar",
+            "https://dailyuploads.net/5/Manga_v11-13.rar",
+            "https://dailyuploads.net/6/Manga_v11-13b.rar",
+        ]
+        self.assertEqual(
+            prefer_clean_volume_links(all_four),
+            ["https://dailyuploads.net/6/Manga_v11-13b.rar"],
+        )
+
+        # Without 11-13b, 11-13 still beats single volumes 11, 12, 13
+        without_suffixed_bundle = all_four[:-1]
+        self.assertEqual(
+            prefer_clean_volume_links(without_suffixed_bundle),
+            ["https://dailyuploads.net/5/Manga_v11-13.rar"],
+        )
+
+        # Overlapping bundles: v01-02 is pruned when v01-03A covers 1-3
+        overlapping = [
+            "https://dailyuploads.net/a/Roze_v01-02.rar",
+            "https://dailyuploads.net/b/Roze_v01-03A.rar",
+            "https://dailyuploads.net/c/Roze_v04.rar",
+            "https://dailyuploads.net/d/Roze_v05-06.rar",
+        ]
+        self.assertEqual(
+            prefer_clean_volume_links(overlapping),
+            [
+                "https://dailyuploads.net/b/Roze_v01-03A.rar",
+                "https://dailyuploads.net/c/Roze_v04.rar",
+                "https://dailyuploads.net/d/Roze_v05-06.rar",
+            ],
+        )
+
+        # Back-to-front tie breaking: later item in list wins when tier/suffix match
+        ties = [
+            "https://dailyuploads.net/old/Manga_v11.rar",
+            "https://dailyuploads.net/new/Manga_v11.rar",
+        ]
+        self.assertEqual(
+            prefer_clean_volume_links(ties),
+            ["https://dailyuploads.net/new/Manga_v11.rar"],
+        )
+
+    def test_match_volumes_includes_bundle_range(self) -> None:
+        links = [
+            "https://dailyuploads.net/1/Manga_v10.rar",
+            "https://dailyuploads.net/2/Manga_v11-13.rar",
+        ]
+        self.assertEqual(
+            match_volumes(links, ["12"]),
+            ["https://dailyuploads.net/2/Manga_v11-13.rar"],
+        )
+
+    def test_output_path_cli_options(self) -> None:
+        parser = build_parser()
+        self.assertEqual(parser.parse_args([]).output, "~/Downloads")
+        self.assertEqual(parser.parse_args(["--output", "/tmp/manga"]).output, "/tmp/manga")
+        self.assertEqual(parser.parse_args(["-o", "/tmp/o"]).output, "/tmp/o")
+        self.assertEqual(parser.parse_args(["--dir", "/tmp/d"]).output, "/tmp/d")
+        self.assertTrue(parser.parse_args([]).notify)
+        self.assertFalse(parser.parse_args(["--no-notify"]).notify)
+
+    def test_notify_completion_macos(self) -> None:
+        with patch("src.download.sys.platform", "darwin"), patch("src.download.subprocess.run") as mock_run:
+            notify_completion("Test Title", "成功 2 个")
+            mock_run.assert_called_once()
+            cmd = mock_run.call_args[0][0]
+            self.assertEqual(cmd[0], "osascript")
+            self.assertEqual(cmd[-2:], ["成功 2 个", "Test Title"])
+
+        with patch("src.download.sys.platform", "linux"), patch("src.download.subprocess.run") as mock_run:
+            notify_completion("Test Title", "成功 2 个")
+            mock_run.assert_not_called()
 
     def test_match_and_prefer_with_row_labels(self) -> None:
         links = [
@@ -162,7 +247,7 @@ class TestMangaZipSource(unittest.TestCase):
         self.assertEqual(
             prefer_clean_volume_links(matched, labels=labels),
             [
-                "https://dailyuploads.net/gl3udj6fejyw/Ore_v01.rar",
+                "https://dailyuploads.net/go9a1g79wetl",
                 "https://dailyuploads.net/cgivtqf8qvjh",
                 "https://dailyuploads.net/b1i5sjzpfk78/Ore_v05A.rar",
                 "https://dailyuploads.net/epkd0swn4uoy",

@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import re
+import subprocess
+import sys
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -47,8 +49,10 @@ def _link_filename(link: str, labels: dict[str, str] | None = None) -> str:
     return url_name
 
 
-def _extract_volume_signature(link: str, labels: dict[str, str] | None = None) -> tuple[str, str, str]:
-    """Return (canonical_volume_key, weird_suffix, extra_ext) for a filehost link."""
+def _extract_volume_signature(
+    link: str, labels: dict[str, str] | None = None
+) -> tuple[str, int | None, int | None, str, str]:
+    """Return (series_key, vol_start, vol_end, weird_suffix, extra_ext) for a filehost link."""
     filename = _link_filename(link, labels)
     ext_match = _ARCHIVE_EXT_RE.match(filename)
     if ext_match:
@@ -58,42 +62,96 @@ def _extract_volume_signature(link: str, labels: dict[str, str] | None = None) -
         stem = Path(filename).stem
         extra_ext = ""
 
-    vol_match = _EXPLICIT_VOL_RE.match(stem)
-    if vol_match:
-        prefix = _normalize_key_part(vol_match.group("prefix"))
-        num = vol_match.group("num")
-        vol_range = re.sub(r"[-~]0*(\d+)", r"-\1", vol_match.group("range") or "")
-        key = f"{prefix}_v{num}{vol_range}".strip("_")
-        return key, vol_match.group("suffix"), extra_ext
-
-    num_match = _TRAILING_NUM_VOL_RE.match(stem)
-    if num_match:
-        prefix = _normalize_key_part(num_match.group("prefix"))
-        num = num_match.group("num")
-        vol_range = re.sub(r"[-~]0*(\d+)", r"-\1", num_match.group("range") or "")
-        key = f"{prefix}_{num}{vol_range}".strip("_")
-        return key, num_match.group("suffix"), extra_ext
+    for pattern in (_EXPLICIT_VOL_RE, _TRAILING_NUM_VOL_RE):
+        m = pattern.match(stem)
+        if m:
+            prefix = _normalize_key_part(m.group("prefix"))
+            vol_start = int(m.group("num"))
+            range_str = m.group("range") or ""
+            range_match = re.match(r"^[-~]0*(\d+)$", range_str)
+            vol_end = int(range_match.group(1)) if range_match else vol_start
+            if vol_end < vol_start:
+                vol_end = vol_start
+            return prefix, vol_start, vol_end, m.group("suffix"), extra_ext
 
     non_vol_match = _NON_VOL_SUFFIX_RE.match(stem)
     if non_vol_match:
-        return _normalize_key_part(non_vol_match.group("base")), non_vol_match.group("suffix"), extra_ext
+        return _normalize_key_part(non_vol_match.group("base")), None, None, non_vol_match.group("suffix"), extra_ext
 
-    return _normalize_key_part(stem), "", extra_ext
+    return _normalize_key_part(stem), None, None, "", extra_ext
 
 
 def prefer_clean_volume_links(links: list[str], labels: dict[str, str] | None = None) -> list[str]:
-    """Deduplicate links with the same volume name, preferring versions without weird suffixes."""
-    best_by_key: dict[str, tuple[tuple[int, int, int, int], str]] = {}
-    for idx, link in enumerate(links):
-        key, suffix, extra_ext = _extract_volume_signature(link, labels)
-        rank = (1 if extra_ext else 0, 1 if suffix else 0, len(suffix), idx)
-        current = best_by_key.get(key)
-        if current is None or rank < current[0]:
-            best_by_key[key] = (rank, link)
+    """Select best links per volume, scanning from back to front of the list.
 
-    # Preserve original appearance order of the chosen links.
-    chosen_with_idx = sorted((rank[3], link) for rank, link in best_by_key.values())
-    return [link for _, link in chosen_with_idx]
+    Priority (highest to lowest):
+      1. Multi-volume bundle with suffix (e.g. 11-13b, 01-03A)
+      2. Multi-volume bundle without suffix (e.g. 11-13)
+      3. Single volume without suffix (e.g. 11)
+      4. Single volume with suffix (e.g. 11b)
+    Ties are broken in favor of links appearing later in the list (back-to-front).
+    Redundant selections whose volumes are fully covered by other selected bundles are pruned.
+    """
+    vol_groups: dict[str, list[tuple[tuple[int, int, int, int, int], int, int, int, str]]] = {}
+    non_vol_best: dict[str, tuple[tuple[int, int, int, int], int, str]] = {}
+
+    for idx in range(len(links) - 1, -1, -1):
+        link = links[idx]
+        series_key, vol_start, vol_end, suffix, extra_ext = _extract_volume_signature(link, labels)
+        if vol_start is not None and vol_end is not None:
+            is_multi = vol_end > vol_start
+            has_suffix = bool(suffix)
+            if is_multi and has_suffix:
+                tier = 0
+            elif is_multi and not has_suffix:
+                tier = 1
+            elif not is_multi and not has_suffix:
+                tier = 2
+            else:
+                tier = 3
+            rank = (
+                1 if extra_ext else 0,
+                tier,
+                len(suffix),
+                -(vol_end - vol_start),
+                -idx,
+            )
+            vol_groups.setdefault(series_key, []).append((rank, vol_start, vol_end, idx, link))
+        else:
+            rank_nv = (1 if extra_ext else 0, 1 if suffix else 0, len(suffix), -idx)
+            current = non_vol_best.get(series_key)
+            if current is None or rank_nv < current[0]:
+                non_vol_best[series_key] = (rank_nv, idx, link)
+
+    selected: list[tuple[int, str]] = []
+    for candidates in vol_groups.values():
+        candidates.sort(key=lambda item: item[0])
+        covered: set[int] = set()
+        chosen: list[tuple[tuple[int, int, int, int, int], set[int], int, str]] = []
+        for rank, v_start, v_end, idx, link in candidates:
+            vols = set(range(v_start, v_end + 1))
+            if not vols.issubset(covered):
+                chosen.append((rank, vols, idx, link))
+                covered.update(vols)
+
+        # Prune any earlier-selected item whose volumes are fully covered by the remaining items.
+        pruned = list(chosen)
+        for item in sorted(chosen, key=lambda x: x[0], reverse=True):
+            others_union: set[int] = set()
+            for other in pruned:
+                if other is not item:
+                    others_union.update(other[1])
+            if item[1].issubset(others_union):
+                pruned.remove(item)
+
+        for _, _, idx, link in pruned:
+            selected.append((idx, link))
+
+    for _, idx, link in non_vol_best.values():
+        selected.append((idx, link))
+
+    selected.sort(key=lambda item: item[0])
+    return [link for _, link in selected]
 
 
 def match_volumes(
@@ -101,13 +159,15 @@ def match_volumes(
     volumes: list[str] | None,
     labels: dict[str, str] | None = None,
 ) -> list[str]:
-    """Filter filehost links by volume numbers/tokens (e.g. '08' matches 'v08')."""
+    """Filter filehost links by volume numbers/tokens (e.g. '08' matches 'v08' or 'v07-09')."""
     if not volumes:
         return links
-    patterns = []
+    patterns: list[re.Pattern[str]] = []
+    target_nums: set[int] = set()
     for v in volumes:
         token = v.strip().lstrip("vV")
         if token.isdigit():
+            target_nums.add(int(token))
             padded = token.zfill(2)
             patterns.append(re.compile(rf"(?:^|[_\-.vV\s])0*{int(token)}[a-zA-Z]?(?:$|[_\-.])", re.IGNORECASE))
             if padded != token:
@@ -120,7 +180,39 @@ def match_volumes(
         filename = _link_filename(link, labels)
         if any(p.search(filename) for p in patterns):
             matched.append(link)
+            continue
+        if target_nums:
+            _, v_start, v_end, _, _ = _extract_volume_signature(link, labels)
+            if v_start is not None and v_end is not None:
+                if any(v_start <= n <= v_end for n in target_nums):
+                    matched.append(link)
     return matched
+
+
+def notify_completion(title: str, message: str) -> None:
+    """Send a macOS Notification Center alert when running on Darwin."""
+    if sys.platform != "darwin":
+        return
+    try:
+        subprocess.run(
+            [
+                "osascript",
+                "-e",
+                "on run argv",
+                "-e",
+                "display notification (item 1 of argv) with title (item 2 of argv)",
+                "-e",
+                "end run",
+                message,
+                title,
+            ],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except Exception:
+        pass
 
 
 async def wait_in_place(seconds: float, label: str) -> None:
@@ -146,8 +238,11 @@ async def run_downloads(args: argparse.Namespace) -> None:
     async with AsyncCamoufox(headless=args.headless, i_know_what_im_doing=True) as browser:
         detail_page = await browser.new_page()
         active_tasks: list[asyncio.Task] = []
+        succeeded_count = 0
+        failed_count = 0
 
         async def _download_one(idx: int, total: int, link: str, manga_dir: Path) -> None:
+            nonlocal succeeded_count, failed_count
             vol_page = await browser.new_page()
             try:
                 saved = await host.download(
@@ -158,8 +253,10 @@ async def run_downloads(args: argparse.Namespace) -> None:
                     on_start=lambda: state.record_download_time(host.name),
                 )
                 state.mark_done(link, str(saved))
+                succeeded_count += 1
                 print(f"[{idx}/{total}] Saved: {saved}", flush=True)
             except Exception as exc:
+                failed_count += 1
                 print(f"[{idx}/{total}] Error: {exc}", flush=True)
             finally:
                 await vol_page.close()
@@ -193,6 +290,9 @@ async def run_downloads(args: argparse.Namespace) -> None:
 
         if active_tasks:
             await asyncio.gather(*active_tasks)
+            if args.notify:
+                summary = f"成功 {succeeded_count} 个" + (f"，失败 {failed_count} 个" if failed_count else "")
+                notify_completion("mangaZipDownload 下载完成", summary)
 
 
 def clean_manga_folder_name(raw_target: str, page_title: str) -> str:
@@ -224,7 +324,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--vol", nargs="+", help="Filter specific volume(s), e.g. --vol 08")
     parser.add_argument("--source", default="manga_zip", choices=list(SOURCES))
     parser.add_argument("--host", default="dailyuploads", choices=list(HOSTS))
-    parser.add_argument("--output", default="~/Downloads", help="Download directory (default: ~/Downloads)")
+    parser.add_argument(
+        "-o",
+        "--output",
+        "--dir",
+        default="~/Downloads",
+        help="Download directory (default: ~/Downloads)",
+    )
     parser.add_argument("--state", default="./state.json", help="State file path")
     parser.add_argument("--cd", type=int, default=210, help="Cooldown seconds between downloads (default: 210)")
     parser.add_argument("--delay", type=int, default=70, help="Countdown wait timeout seconds (default: 70)")
@@ -233,6 +339,12 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Run Camoufox headless (default: --headless)",
+    )
+    parser.add_argument(
+        "--notify",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Send a macOS notification when all downloads finish (default: --notify)",
     )
     return parser
 

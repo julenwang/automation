@@ -55,7 +55,7 @@ cd /Users/julen/Desktop/applications/automation/mangaZipDownload
 - `--host`：目标网盘标识（默认 `dailyuploads`）。
 - `--delay`：倒计时等待超时秒数（默认 `70`，对应 60s 倒计时 + 10s 冗余）。
 - `--cd`：每次下载之间的原地冷却间隔秒数（默认 `210`，即 3 分半）。
-- `--output`：下载保存目录（默认 `~/Downloads`，按干净漫画名建立子目录如 `~/Downloads/チラチラ/`）。
+- `--output` / `-o` / `--dir`：下载保存目录（未指定时默认 `~/Downloads`，按干净漫画名建立子目录如 `~/Downloads/チラチラ/`）。
 - `--state`：断点续传与冷却状态文件路径（默认 `./state.json`）。
 - `--headless` / `--no-headless`：是否无头运行（默认 `--headless` 无头模式）。
 
