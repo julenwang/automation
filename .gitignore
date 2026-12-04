@@ -14,5 +14,6 @@ __pycache__/
 # macOS
 .DS_Store
 
-# Runtime state (contains local download history & paths)
+# Runtime state & local target lists
 state.json
+targets.txt
