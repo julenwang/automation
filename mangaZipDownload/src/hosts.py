@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -91,16 +92,22 @@ class DailyUploadsHost(BaseHost):
         await dl_btn.wait_for(state="visible", timeout=30_000)
         if on_page_open is not None:
             await on_page_open()
+        countdown_started = time.monotonic()
         if on_countdown_start is not None:
             await on_countdown_start(url)
-        print(f"[dailyuploads] Waiting up to {delay_timeout}s for countdown...", flush=True)
+        print(f"[dailyuploads] Waiting {delay_timeout}s before clicking #downloadbtn...", flush=True)
 
-        # Wait for the ~60s countdown to finish (with delay_timeout redundancy, default 70s).
+        # Wait for the ~60s countdown to finish, then keep waiting until `delay_timeout`s total
+        # so manual CAPTCHA solving isn't interrupted by premature scrolling/clicking.
         await page.wait_for_function(
             "() => { const b = document.querySelector('#downloadbtn'); return b && !b.disabled; }",
-            timeout=delay_timeout * 1000,
+            timeout=max(delay_timeout + 20, 120) * 1000,
         )
-        print("[dailyuploads] Countdown finished, clicking #downloadbtn...", flush=True)
+        remaining = delay_timeout - (time.monotonic() - countdown_started)
+        if remaining > 0:
+            print(f"[dailyuploads] Countdown ready; waiting {remaining:.0f}s more for manual CAPTCHA...", flush=True)
+            await asyncio.sleep(remaining)
+        print("[dailyuploads] Wait finished, clicking #downloadbtn...", flush=True)
 
         output_dir.mkdir(parents=True, exist_ok=True)
         download = await self._trigger_and_capture(page, dl_btn, download_timeout)

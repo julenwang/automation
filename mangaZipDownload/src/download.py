@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import re
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from camoufox.async_api import AsyncCamoufox
+from camoufox.fingerprints import generate_fingerprint
 
 from src.hosts import HOSTS
 from src.sources import SOURCES
@@ -190,6 +192,7 @@ def match_volumes(
 
 
 TG_NOTIFY_SCRIPT = Path(__file__).resolve().parent / "tg-notify.sh"
+DEFAULT_PROFILE_DIR = Path(__file__).resolve().parent.parent / ".camoufox_profile"
 
 
 def notify_completion(title: str, message: str) -> None:
@@ -273,6 +276,18 @@ async def wait_in_place(seconds: float, label: str) -> None:
         remaining -= step
 
 
+def load_or_create_fingerprint(profile_dir: Path, *, randomize: bool = False) -> dict:
+    """Load a persisted Camoufox fingerprint from `profile_dir`, or generate and save one."""
+    fp_path = profile_dir / "fingerprint.json"
+    if not randomize and fp_path.exists():
+        return json.loads(fp_path.read_text(encoding="utf-8"))
+    target_os = "macos" if sys.platform == "darwin" else None
+    fp = generate_fingerprint(os=target_os)
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    fp_path.write_text(json.dumps(fp), encoding="utf-8")
+    return fp
+
+
 async def run_downloads(args: argparse.Namespace) -> None:
     source = SOURCES[args.source]
     host = HOSTS[args.host]
@@ -283,14 +298,32 @@ async def run_downloads(args: argparse.Namespace) -> None:
     if not raw_targets:
         raise SystemExit("Provide at least one --name or --url.")
 
-    async with AsyncCamoufox(headless=args.headless, i_know_what_im_doing=True) as browser:
-        detail_page = await browser.new_page()
+    profile_dir = Path(args.profile_dir).expanduser() if args.profile_dir else None
+    launch_kwargs: dict[str, object] = {
+        "headless": args.headless,
+        "i_know_what_im_doing": True,
+    }
+    if profile_dir is not None:
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        launch_kwargs["persistent_context"] = True
+        launch_kwargs["user_data_dir"] = str(profile_dir)
+        launch_kwargs["fingerprint"] = load_or_create_fingerprint(
+            profile_dir, randomize=args.random_fingerprint
+        )
+
+    async with AsyncCamoufox(**launch_kwargs) as browser:
+        detail_page = browser.pages[0] if getattr(browser, "pages", None) else await browser.new_page()
         active_tasks: list[asyncio.Task] = []
         succeeded_count = 0
         failed_count = 0
 
         async def _download_one(
-            idx: int, total: int, link: str, manga_dir: Path, label: str
+            idx: int,
+            total: int,
+            link: str,
+            manga_dir: Path,
+            label: str,
+            triggered: asyncio.Event,
         ) -> None:
             nonlocal succeeded_count, failed_count
             vol_page = await browser.new_page()
@@ -302,12 +335,16 @@ async def run_downloads(args: argparse.Namespace) -> None:
                     if args.tg_notify:
                         await notify_telegram(f"[{idx}/{total}] {label} 正在等待 60s 倒计时")
 
+                def _on_start() -> None:
+                    state.record_download_time(host.name)
+                    triggered.set()
+
                 saved = await host.download(
                     vol_page,
                     link,
                     manga_dir,
                     delay_timeout=args.delay,
-                    on_start=lambda: state.record_download_time(host.name),
+                    on_start=_on_start,
                     on_page_open=_on_page_open,
                     on_countdown_start=_on_countdown_start,
                 )
@@ -343,10 +380,16 @@ async def run_downloads(args: argparse.Namespace) -> None:
                 print(f"[{idx}/{len(links)}] Starting download via {host.name}: {link}", flush=True)
                 state.record_download_time(host.name)
                 label = _link_filename(link, labels) or f"vol_{idx}"
-                active_tasks.append(
-                    asyncio.create_task(_download_one(idx, len(links), link, manga_dir, label))
+                triggered = asyncio.Event()
+                task = asyncio.create_task(
+                    _download_one(idx, len(links), link, manga_dir, label, triggered)
                 )
-                await asyncio.sleep(0)
+                active_tasks.append(task)
+                # Wait for download trigger (or failure) before starting next volume's cooldown,
+                # without blocking on the background file transfer itself.
+                triggered_wait = asyncio.create_task(triggered.wait())
+                await asyncio.wait({task, triggered_wait}, return_when=asyncio.FIRST_COMPLETED)
+                triggered_wait.cancel()
 
         if active_tasks:
             await asyncio.gather(*active_tasks)
@@ -392,8 +435,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Download directory (default: ~/Downloads)",
     )
     parser.add_argument("--state", default="./state.json", help="State file path")
-    parser.add_argument("--cd", type=int, default=210, help="Cooldown seconds between downloads (default: 210)")
-    parser.add_argument("--delay", type=int, default=70, help="Countdown wait timeout seconds (default: 70)")
+    parser.add_argument("--cd", type=int, default=250, help="Cooldown seconds between downloads (default: 250)")
+    parser.add_argument("--delay", type=int, default=100, help="Seconds to wait from countdown start before clicking download (default: 100)")
     parser.add_argument(
         "--headless",
         action=argparse.BooleanOptionalAction,
@@ -411,6 +454,16 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Send Telegram notification via tg-notify.sh during 60s countdown (default: --tg-notify)",
+    )
+    parser.add_argument(
+        "--profile-dir",
+        default=str(DEFAULT_PROFILE_DIR),
+        help="Persistent Camoufox profile directory (pass empty string to disable)",
+    )
+    parser.add_argument(
+        "--random-fingerprint",
+        action="store_true",
+        help="Generate and save a new random Camoufox fingerprint instead of reusing the saved one",
     )
     return parser
 

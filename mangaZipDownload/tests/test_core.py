@@ -10,6 +10,7 @@ from src.download import (
     bring_page_to_front,
     build_parser,
     clean_manga_folder_name,
+    load_or_create_fingerprint,
     match_volumes,
     notify_completion,
     notify_telegram,
@@ -216,12 +217,29 @@ class TestMangaZipSource(unittest.TestCase):
         self.assertEqual(parser.parse_args(["--output", "/tmp/manga"]).output, "/tmp/manga")
         self.assertEqual(parser.parse_args(["-o", "/tmp/o"]).output, "/tmp/o")
         self.assertEqual(parser.parse_args(["--dir", "/tmp/d"]).output, "/tmp/d")
+        self.assertEqual(parser.parse_args([]).delay, 100)
         self.assertTrue(parser.parse_args([]).notify)
         self.assertFalse(parser.parse_args(["--no-notify"]).notify)
         self.assertFalse(parser.parse_args([]).headless)
         self.assertTrue(parser.parse_args(["--headless"]).headless)
         self.assertTrue(parser.parse_args([]).tg_notify)
         self.assertFalse(parser.parse_args(["--no-tg-notify"]).tg_notify)
+        self.assertTrue(parser.parse_args([]).profile_dir.endswith(".camoufox_profile"))
+        self.assertEqual(parser.parse_args(["--profile-dir", "/tmp/prof"]).profile_dir, "/tmp/prof")
+        self.assertFalse(parser.parse_args([]).random_fingerprint)
+        self.assertTrue(parser.parse_args(["--random-fingerprint"]).random_fingerprint)
+
+    def test_load_or_create_fingerprint_persists_and_rotates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            prof = Path(tmp)
+            with patch("src.download.generate_fingerprint", side_effect=[{"id": 1}, {"id": 2}]) as mock_gen:
+                fp1 = load_or_create_fingerprint(prof)
+                fp2 = load_or_create_fingerprint(prof)
+                fp3 = load_or_create_fingerprint(prof, randomize=True)
+            self.assertEqual(fp1, {"id": 1})
+            self.assertEqual(fp2, {"id": 1})
+            self.assertEqual(fp3, {"id": 2})
+            self.assertEqual(mock_gen.call_count, 2)
 
     def test_notify_telegram_invokes_script(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
