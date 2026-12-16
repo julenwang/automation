@@ -17,3 +17,4 @@ __pycache__/
 # Runtime state & local target lists
 state.json
 targets.txt
+mangaZipDownload/src/tg-notify.sh

@@ -1,15 +1,18 @@
 """Unit tests for state persistence, cooldowns, and source link parsing."""
 
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from src.download import (
+    bring_page_to_front,
     build_parser,
     clean_manga_folder_name,
     match_volumes,
     notify_completion,
+    notify_telegram,
     prefer_clean_volume_links,
 )
 from src.hosts import parse_cooldown_text, sanitize_filename
@@ -215,6 +218,49 @@ class TestMangaZipSource(unittest.TestCase):
         self.assertEqual(parser.parse_args(["--dir", "/tmp/d"]).output, "/tmp/d")
         self.assertTrue(parser.parse_args([]).notify)
         self.assertFalse(parser.parse_args(["--no-notify"]).notify)
+        self.assertFalse(parser.parse_args([]).headless)
+        self.assertTrue(parser.parse_args(["--headless"]).headless)
+        self.assertTrue(parser.parse_args([]).tg_notify)
+        self.assertFalse(parser.parse_args(["--no-tg-notify"]).tg_notify)
+
+    def test_notify_telegram_invokes_script(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing.sh"
+            self.assertFalse(asyncio.run(notify_telegram("reason", script_path=missing)))
+
+            script = Path(tmp) / "tg-notify.sh"
+            script.write_text("#!/bin/zsh\n", encoding="utf-8")
+            proc = MagicMock()
+            proc.returncode = 0
+            proc.communicate = AsyncMock(return_value=(b"", b""))
+            with patch(
+                "src.download.asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)
+            ) as mock_exec:
+                ok = asyncio.run(notify_telegram("vol01 60s 倒计时", script_path=script))
+            self.assertTrue(ok)
+            mock_exec.assert_awaited_once()
+            self.assertEqual(mock_exec.call_args[0][:2], (str(script), "vol01 60s 倒计时"))
+
+    def test_bring_page_to_front_headed_macos(self) -> None:
+        page = MagicMock()
+        page.bring_to_front = AsyncMock()
+        proc = MagicMock()
+        proc.communicate = AsyncMock(return_value=(b"", b""))
+        with patch("src.download.sys.platform", "darwin"), patch(
+            "src.download.asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)
+        ) as mock_exec:
+            asyncio.run(bring_page_to_front(page, headless=False))
+            page.bring_to_front.assert_awaited_once()
+            mock_exec.assert_awaited_once()
+            self.assertEqual(mock_exec.call_args[0][0], "osascript")
+
+        page.bring_to_front.reset_mock()
+        with patch("src.download.sys.platform", "darwin"), patch(
+            "src.download.asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)
+        ) as mock_exec:
+            asyncio.run(bring_page_to_front(page, headless=True))
+            page.bring_to_front.assert_awaited_once()
+            mock_exec.assert_not_awaited()
 
     def test_notify_completion_macos(self) -> None:
         with patch("src.download.sys.platform", "darwin"), patch("src.download.subprocess.run") as mock_run:

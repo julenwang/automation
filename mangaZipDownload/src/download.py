@@ -189,6 +189,9 @@ def match_volumes(
     return matched
 
 
+TG_NOTIFY_SCRIPT = Path(__file__).resolve().parent / "tg-notify.sh"
+
+
 def notify_completion(title: str, message: str) -> None:
     """Send a macOS Notification Center alert when running on Darwin."""
     if sys.platform != "darwin":
@@ -211,6 +214,51 @@ def notify_completion(title: str, message: str) -> None:
             stderr=subprocess.DEVNULL,
             timeout=5,
         )
+    except Exception:
+        pass
+
+
+async def notify_telegram(reason: str, script_path: Path | None = None) -> bool:
+    """Send a Telegram notification via tg-notify.sh without blocking the event loop."""
+    target = script_path or TG_NOTIFY_SCRIPT
+    if not target.exists():
+        print(f"[tg-notify] Script not found: {target}", flush=True)
+        return False
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            str(target),
+            reason,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=15)
+        if proc.returncode != 0:
+            err = stderr.decode("utf-8", errors="replace").strip()
+            print(f"[tg-notify] Failed (exit {proc.returncode}): {err}", flush=True)
+            return False
+        return True
+    except Exception as exc:
+        print(f"[tg-notify] Error: {exc}", flush=True)
+        return False
+
+
+async def bring_page_to_front(page, *, headless: bool = False) -> None:
+    """Bring the Playwright page tab to front, and raise Camoufox on macOS when headed."""
+    try:
+        await page.bring_to_front()
+    except Exception:
+        pass
+    if headless or sys.platform != "darwin":
+        return
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "osascript",
+            "-e",
+            'tell application "System Events" to set frontmost of (every process whose name contains "camoufox" or name contains "firefox") to true',
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await asyncio.wait_for(proc.communicate(), timeout=5)
     except Exception:
         pass
 
@@ -241,16 +289,27 @@ async def run_downloads(args: argparse.Namespace) -> None:
         succeeded_count = 0
         failed_count = 0
 
-        async def _download_one(idx: int, total: int, link: str, manga_dir: Path) -> None:
+        async def _download_one(
+            idx: int, total: int, link: str, manga_dir: Path, label: str
+        ) -> None:
             nonlocal succeeded_count, failed_count
             vol_page = await browser.new_page()
             try:
+                async def _on_page_open() -> None:
+                    await bring_page_to_front(vol_page, headless=args.headless)
+
+                async def _on_countdown_start(_url: str) -> None:
+                    if args.tg_notify:
+                        await notify_telegram(f"[{idx}/{total}] {label} 正在等待 60s 倒计时")
+
                 saved = await host.download(
                     vol_page,
                     link,
                     manga_dir,
                     delay_timeout=args.delay,
                     on_start=lambda: state.record_download_time(host.name),
+                    on_page_open=_on_page_open,
+                    on_countdown_start=_on_countdown_start,
                 )
                 state.mark_done(link, str(saved))
                 succeeded_count += 1
@@ -283,8 +342,9 @@ async def run_downloads(args: argparse.Namespace) -> None:
 
                 print(f"[{idx}/{len(links)}] Starting download via {host.name}: {link}", flush=True)
                 state.record_download_time(host.name)
+                label = _link_filename(link, labels) or f"vol_{idx}"
                 active_tasks.append(
-                    asyncio.create_task(_download_one(idx, len(links), link, manga_dir))
+                    asyncio.create_task(_download_one(idx, len(links), link, manga_dir, label))
                 )
                 await asyncio.sleep(0)
 
@@ -337,14 +397,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--headless",
         action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Run Camoufox headless (default: --headless)",
+        default=False,
+        help="Run Camoufox headless (default: --no-headless)",
     )
     parser.add_argument(
         "--notify",
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Send a macOS notification when all downloads finish (default: --notify)",
+    )
+    parser.add_argument(
+        "--tg-notify",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Send Telegram notification via tg-notify.sh during 60s countdown (default: --tg-notify)",
     )
     return parser
 

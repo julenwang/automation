@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from playwright.async_api import Download
@@ -46,6 +46,8 @@ class BaseHost(ABC):
         delay_timeout: int = 70,
         download_timeout: int = 600,
         on_start: Callable[[], None] | None = None,
+        on_page_open: Callable[[], Awaitable[None]] | None = None,
+        on_countdown_start: Callable[[str], Awaitable[None]] | None = None,
     ) -> Path:
         """Download a single file from the filehost and return the saved path."""
 
@@ -63,9 +65,13 @@ class DailyUploadsHost(BaseHost):
         delay_timeout: int = 70,
         download_timeout: int = 600,
         on_start: Callable[[], None] | None = None,
+        on_page_open: Callable[[], Awaitable[None]] | None = None,
+        on_countdown_start: Callable[[str], Awaitable[None]] | None = None,
     ) -> Path:
         while True:
             await page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+            if on_page_open is not None:
+                await on_page_open()
 
             free_btn = page.locator('button[name="method_free"]')
             await free_btn.wait_for(state="visible", timeout=30_000)
@@ -83,6 +89,10 @@ class DailyUploadsHost(BaseHost):
 
         dl_btn = page.locator("button#downloadbtn")
         await dl_btn.wait_for(state="visible", timeout=30_000)
+        if on_page_open is not None:
+            await on_page_open()
+        if on_countdown_start is not None:
+            await on_countdown_start(url)
         print(f"[dailyuploads] Waiting up to {delay_timeout}s for countdown...", flush=True)
 
         # Wait for the ~60s countdown to finish (with delay_timeout redundancy, default 70s).

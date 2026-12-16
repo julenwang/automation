@@ -8,7 +8,7 @@ description: >-
 
 # 漫画压缩包下载工作流 (`mangaZipDownload`)
 
-使用 **Camoufox**（默认无头模式）自动化下载漫画 `.zip` / `.rar` 压缩包。
+使用 **Camoufox**（默认有头模式 `--no-headless`）自动化下载漫画 `.zip` / `.rar` 压缩包，并在新下载页进入 60s 倒计时时通过 `src/tg-notify.sh` 发送 Telegram 通知以便远程通过 noVNC 介入。
 
 ## 环境与入口
 
@@ -23,7 +23,8 @@ description: >-
   - 目录名自动剔除 `raw 第...`、`[...]`、`zip rar` 等冗余信息，优先使用传入的 `--name` 或 `/dl/<slug>/` 解码名。
   - **执行权限提示**：由于 `~/Downloads` 位于工作区沙箱外，由 Agent 代为执行下载命令时需使用 `BypassSandbox: true` 请求权限。
 - **默认数据源与网盘**：`--source manga_zip`（`https://manga-zip.info/dl/<文件名>/`） + `--host dailyuploads`（`dailyuploads.net`）。
-- **运行模式**：默认无头模式（`--headless`）。
+- **运行模式**：默认有头模式（`--no-headless`），打开新下载页及进入 60s 倒计时时自动将页面切到前台并置顶 Camoufox 窗口。
+- **Telegram 倒计时通知**：默认开启（`--tg-notify`），进入 60s 倒计时等待时自动调用 `src/tg-notify.sh` 发送 noVNC 介入通知（可通过 `--no-tg-notify` 关闭）。
 - **冷却与倒计时**：
   - 倒计时等待超时：`70s`（60s 倒计时 + 10s 冗余）
   - 连续下载间隔：`210s`（3 分半，按**任务开始时间**计算间隔，不等待上一卷传输结束即可开启下一卷）
@@ -57,7 +58,8 @@ cd /Users/julen/Desktop/applications/automation/mangaZipDownload
 - `--cd`：每次下载之间的原地冷却间隔秒数（默认 `210`，即 3 分半）。
 - `--output` / `-o` / `--dir`：下载保存目录（未指定时默认 `~/Downloads`，按干净漫画名建立子目录如 `~/Downloads/チラチラ/`）。
 - `--state`：断点续传与冷却状态文件路径（默认 `./state.json`）。
-- `--headless` / `--no-headless`：是否无头运行（默认 `--headless` 无头模式）。
+- `--headless` / `--no-headless`：是否无头运行（默认 `--no-headless` 有头模式）。
+- `--tg-notify` / `--no-tg-notify`：进入 60s 倒计时时是否调用 `src/tg-notify.sh` 发送 Telegram 通知（默认 `--tg-notify`）。
 
 ## 代码结构 (`src/`)
 
