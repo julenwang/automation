@@ -431,8 +431,8 @@ def build_parser() -> argparse.ArgumentParser:
         "-o",
         "--output",
         "--dir",
-        default="~/Downloads",
-        help="Download directory (default: ~/Downloads)",
+        default="/Volumes/DownloadsRAID0/epubs",
+        help="Download directory (default: /Volumes/DownloadsRAID0/epubs)",
     )
     parser.add_argument("--state", default="./state.json", help="State file path")
     parser.add_argument("--cd", type=int, default=250, help="Cooldown seconds between downloads (default: 250)")

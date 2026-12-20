@@ -18,10 +18,10 @@ description: >-
 
 ## 默认配置与保存规范（已持久化到代码默认值）
 
-- **保存位置**：`~/Downloads/<干净漫画名>/<原始文件名>.(rar|zip)`
-  - 示例：`~/Downloads/チラチラ/Chirachira_v08.rar`
+- **保存位置**：`/Volumes/DownloadsRAID0/epubs/<干净漫画名>/<原始文件名>.(rar|zip)`
+  - 示例：`/Volumes/DownloadsRAID0/epubs/チラチラ/Chirachira_v08.rar`
   - 目录名自动剔除 `raw 第...`、`[...]`、`zip rar` 等冗余信息，优先使用传入的 `--name` 或 `/dl/<slug>/` 解码名。
-  - **执行权限提示**：由于 `~/Downloads` 位于工作区沙箱外，由 Agent 代为执行下载命令时需使用 `BypassSandbox: true` 请求权限。
+  - **执行权限提示**：由于 `/Volumes/DownloadsRAID0/epubs` 位于工作区沙箱外，由 Agent 代为执行下载命令时需注意访问权限。
 - **默认数据源与网盘**：`--source manga_zip`（`https://manga-zip.info/dl/<文件名>/`） + `--host dailyuploads`（`dailyuploads.net`）。
 - **运行模式**：默认有头模式（`--no-headless`），打开新下载页及进入 60s 倒计时时自动将页面切到前台并置顶 Camoufox 窗口。
 - **Telegram 倒计时通知**：默认开启（`--tg-notify`），进入 60s 倒计时等待时自动调用 `src/tg-notify.sh` 发送 noVNC 介入通知（可通过 `--no-tg-notify` 关闭）。
@@ -56,7 +56,7 @@ cd /Users/julen/Desktop/applications/automation/mangaZipDownload
 - `--host`：目标网盘标识（默认 `dailyuploads`）。
 - `--delay`：倒计时等待超时秒数（默认 `70`，对应 60s 倒计时 + 10s 冗余）。
 - `--cd`：每次下载之间的原地冷却间隔秒数（默认 `210`，即 3 分半）。
-- `--output` / `-o` / `--dir`：下载保存目录（未指定时默认 `~/Downloads`，按干净漫画名建立子目录如 `~/Downloads/チラチラ/`）。
+- `--output` / `-o` / `--dir`：下载保存目录（未指定时默认 `/Volumes/DownloadsRAID0/epubs`，按干净漫画名建立子目录如 `/Volumes/DownloadsRAID0/epubs/チラチラ/`）。
 - `--state`：断点续传与冷却状态文件路径（默认 `./state.json`）。
 - `--headless` / `--no-headless`：是否无头运行（默认 `--no-headless` 有头模式）。
 - `--tg-notify` / `--no-tg-notify`：进入 60s 倒计时时是否调用 `src/tg-notify.sh` 发送 Telegram 通知（默认 `--tg-notify`）。

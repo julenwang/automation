@@ -213,7 +213,7 @@ class TestMangaZipSource(unittest.TestCase):
 
     def test_output_path_cli_options(self) -> None:
         parser = build_parser()
-        self.assertEqual(parser.parse_args([]).output, "~/Downloads")
+        self.assertEqual(parser.parse_args([]).output, "/Volumes/DownloadsRAID0/epubs")
         self.assertEqual(parser.parse_args(["--output", "/tmp/manga"]).output, "/tmp/manga")
         self.assertEqual(parser.parse_args(["-o", "/tmp/o"]).output, "/tmp/o")
         self.assertEqual(parser.parse_args(["--dir", "/tmp/d"]).output, "/tmp/d")
