@@ -2,6 +2,7 @@
 
 import asyncio
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -16,7 +17,7 @@ from src.download import (
     notify_telegram,
     prefer_clean_volume_links,
 )
-from src.hosts import parse_cooldown_text, sanitize_filename
+from src.hosts import ensure_output_dir, parse_cooldown_text, sanitize_filename
 from src.sources import MangaZipSource, filter_host_links
 from src.state import DownloadState
 
@@ -76,6 +77,27 @@ class TestMangaZipSource(unittest.TestCase):
 
     def test_sanitize_filename(self) -> None:
         self.assertEqual(sanitize_filename('a/b:c*?"<>|d.rar'), "a_b_c_d.rar")
+
+    def test_ensure_output_dir_resolves_nfd_on_file_exists(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            nfd_dir = parent / unicodedata.normalize("NFD", "まどろみバーメイド")
+            nfd_dir.mkdir()
+            nfc_dir = parent / unicodedata.normalize("NFC", "まどろみバーメイド")
+
+            # Always resolves to the on-disk NFD directory even without mkdir failing.
+            self.assertEqual(ensure_output_dir(nfc_dir), nfd_dir)
+
+            orig_mkdir = Path.mkdir
+
+            def _fake_mkdir(self, *args, **kwargs):
+                if self == nfc_dir:
+                    raise FileExistsError(17, "File exists", str(self))
+                return orig_mkdir(self, *args, **kwargs)
+
+            with patch.object(Path, "mkdir", _fake_mkdir):
+                resolved = ensure_output_dir(nfc_dir)
+            self.assertEqual(resolved, nfd_dir)
 
     def test_parse_cooldown_text(self) -> None:
         self.assertEqual(
@@ -217,7 +239,7 @@ class TestMangaZipSource(unittest.TestCase):
         self.assertEqual(parser.parse_args(["--output", "/tmp/manga"]).output, "/tmp/manga")
         self.assertEqual(parser.parse_args(["-o", "/tmp/o"]).output, "/tmp/o")
         self.assertEqual(parser.parse_args(["--dir", "/tmp/d"]).output, "/tmp/d")
-        self.assertEqual(parser.parse_args([]).delay, 100)
+        self.assertEqual(parser.parse_args([]).delay, 70)
         self.assertTrue(parser.parse_args([]).notify)
         self.assertFalse(parser.parse_args(["--no-notify"]).notify)
         self.assertFalse(parser.parse_args([]).headless)

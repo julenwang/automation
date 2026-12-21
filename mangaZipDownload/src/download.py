@@ -436,7 +436,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--state", default="./state.json", help="State file path")
     parser.add_argument("--cd", type=int, default=250, help="Cooldown seconds between downloads (default: 250)")
-    parser.add_argument("--delay", type=int, default=100, help="Seconds to wait from countdown start before clicking download (default: 100)")
+    parser.add_argument("--delay", type=int, default=70, help="Seconds to wait from countdown start before clicking download (default: 70)")
     parser.add_argument(
         "--headless",
         action=argparse.BooleanOptionalAction,

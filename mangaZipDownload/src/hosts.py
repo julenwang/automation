@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+import unicodedata
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -15,6 +16,31 @@ COOLDOWN_RE = re.compile(
     r"You have to wait\s+(?:(\d+)\s*minutes?,?\s*)?(?:(\d+)\s*seconds?)?\s*till next download",
     re.IGNORECASE,
 )
+
+
+def _find_normalized_dir(target_dir: Path) -> Path | None:
+    """Return an existing directory in `target_dir.parent` matching the NFC-normalized name."""
+    target_nfc = unicodedata.normalize("NFC", target_dir.name)
+    if target_dir.parent.is_dir():
+        for entry in target_dir.parent.iterdir():
+            if unicodedata.normalize("NFC", entry.name) == target_nfc and entry.is_dir():
+                return entry
+    return None
+
+
+def ensure_output_dir(output_dir: Path) -> Path:
+    """Create `output_dir` and always return the actual on-disk path (NFC/NFD-safe)."""
+    existing = _find_normalized_dir(output_dir)
+    if existing is not None:
+        return existing
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except FileExistsError:
+        existing = _find_normalized_dir(output_dir)
+        if existing is not None:
+            return existing
+        raise
+    return _find_normalized_dir(output_dir) or output_dir
 
 
 def sanitize_filename(name: str) -> str:
@@ -109,11 +135,11 @@ class DailyUploadsHost(BaseHost):
             await asyncio.sleep(remaining)
         print("[dailyuploads] Wait finished, clicking #downloadbtn...", flush=True)
 
-        output_dir.mkdir(parents=True, exist_ok=True)
+        resolved_dir = ensure_output_dir(output_dir)
         download = await self._trigger_and_capture(page, dl_btn, download_timeout)
         if on_start is not None:
             on_start()
-        dest = output_dir / sanitize_filename(download.suggested_filename)
+        dest = resolved_dir / sanitize_filename(download.suggested_filename)
         print(f"[dailyuploads] Saving to {dest}...", flush=True)
         await download.save_as(dest)
 
@@ -148,7 +174,20 @@ class DailyUploadsHost(BaseHost):
             direct_link = page.locator(
                 'a[href*="/d/"], a[href$=".rar"], a[href$=".zip"], a[href$=".cbz"], a.btn-download, a:has-text("Click here to download")'
             ).first
-            await direct_link.wait_for(state="visible", timeout=20_000)
+            try:
+                await direct_link.wait_for(state="visible", timeout=20_000)
+            except Exception:
+                try:
+                    snippet = " | ".join(
+                        line.strip()
+                        for line in (await page.inner_text("body")).splitlines()
+                        if line.strip()
+                    )[:300]
+                    if snippet:
+                        print(f"[dailyuploads] Step 3 page text: {snippet}", flush=True)
+                except Exception:
+                    pass
+                raise
             href = await direct_link.get_attribute("href")
             print(f"[dailyuploads] Clicking Step 3 direct link: {href}", flush=True)
             async with page.expect_download(timeout=download_timeout * 1000) as dl_info:
