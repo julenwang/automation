@@ -83,7 +83,12 @@ def _extract_volume_signature(
     return _normalize_key_part(stem), None, None, "", extra_ext
 
 
-def prefer_clean_volume_links(links: list[str], labels: dict[str, str] | None = None) -> list[str]:
+def prefer_clean_volume_links(
+    links: list[str],
+    labels: dict[str, str] | None = None,
+    *,
+    group_by_prefix: bool = True,
+) -> list[str]:
     """Select best links per volume, scanning from back to front of the list.
 
     Priority (highest to lowest):
@@ -118,7 +123,9 @@ def prefer_clean_volume_links(links: list[str], labels: dict[str, str] | None = 
                 -(vol_end - vol_start),
                 -idx,
             )
-            vol_groups.setdefault(series_key, []).append((rank, vol_start, vol_end, idx, link))
+            vol_groups.setdefault(series_key if group_by_prefix else "", []).append(
+                (rank, vol_start, vol_end, idx, link)
+            )
         else:
             rank_nv = (1 if extra_ext else 0, 1 if suffix else 0, len(suffix), -idx)
             current = non_vol_best.get(series_key)
@@ -363,7 +370,7 @@ async def run_downloads(args: argparse.Namespace) -> None:
             await detail_page.goto(target_url, wait_until="domcontentloaded", timeout=60_000)
             title, links, labels = await source.extract_labeled_links(detail_page, host.name)
             links = match_volumes(links, args.vol, labels=labels)
-            links = prefer_clean_volume_links(links, labels=labels)
+            links = prefer_clean_volume_links(links, labels=labels, group_by_prefix=False)
             folder_name = clean_manga_folder_name(raw_target, title)
             print(f"[{source.name}] Found {len(links)} {host.name} link(s) for: {folder_name}")
 

@@ -223,6 +223,16 @@ class TestMangaZipSource(unittest.TestCase):
             ["https://dailyuploads.net/new/Manga_v11.rar"],
         )
 
+    def test_cross_prefix_bundle_prunes_single_volume(self) -> None:
+        links = [
+            "https://dailyuploads.net/9whozbnyl6gv/A_Wonderful_New_World_18.rar",
+            "https://dailyuploads.net/ojayc4dlfd3s/Subarashikishinsekai_18-20.rar",
+        ]
+        self.assertEqual(
+            prefer_clean_volume_links(links, group_by_prefix=False),
+            ["https://dailyuploads.net/ojayc4dlfd3s/Subarashikishinsekai_18-20.rar"],
+        )
+
     def test_match_volumes_includes_bundle_range(self) -> None:
         links = [
             "https://dailyuploads.net/1/Manga_v10.rar",
